@@ -32,6 +32,13 @@ except torch.cuda.OutOfMemoryError:
     PIPE.enable_model_cpu_offload(); OFFLOAD = True
 
 
+if VRAM_GB < 30:   # 24 GB cards: decode in tiles so the VAE step doesn't run out of memory
+    try:
+        PIPE.vae.enable_tiling(); PIPE.vae.enable_slicing(); log("VAE tiling on")
+    except Exception as e:
+        log("VAE tiling unavailable", e)
+
+
 def gen(prompt, w, h, steps, seed, n):
     # One image at a time (seed, seed+1, ...): constant memory, fits 24 GB GPUs at any batch size.
     out = []
@@ -40,6 +47,8 @@ def gen(prompt, w, h, steps, seed, n):
             g = torch.Generator("cuda").manual_seed(seed + i)
             out += PIPE(prompt=prompt, height=h, width=w, num_inference_steps=steps, guidance_scale=0.0,
                         generator=g).images
+            if n > 1:
+                torch.cuda.empty_cache()
     return out
 
 
