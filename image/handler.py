@@ -1,0 +1,93 @@
+# CloudHike Image worker: Z-Image Turbo (Apache-2.0) text-to-image on RunPod Serverless.
+import os, io, time, glob, base64, traceback
+T_START = time.time()
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+import torch, requests, runpod
+from diffusers import ZImagePipeline
+
+log = lambda *a: print("[cloudhike-image]", *a, flush=True)
+REPO = "Tongyi-MAI/Z-Image-Turbo"
+MAX_IMAGES = int(os.environ.get("CH_MAX_IMAGES", "4"))
+SIZES = {"1:1": (1024, 1024), "16:9": (1344, 768), "9:16": (768, 1344), "4:3": (1152, 864),
+         "3:4": (864, 1152), "3:2": (1216, 832), "2:3": (832, 1216)}
+
+
+def model_path():
+    snaps = sorted(glob.glob("/runpod-volume/huggingface-cache/hub/models--Tongyi-MAI--Z-Image-Turbo/snapshots/*/"))
+    if snaps:
+        log("using RunPod cached model", snaps[-1]); return snaps[-1]
+    log("cached model not found, downloading"); return REPO
+
+
+GPU = torch.cuda.get_device_name(0)
+VRAM_GB = torch.cuda.get_device_properties(0).total_memory / 2**30
+PIPE = ZImagePipeline.from_pretrained(model_path(), torch_dtype=torch.bfloat16, low_cpu_mem_usage=False)
+OFFLOAD = False
+try:
+    if VRAM_GB < 23:
+        raise torch.cuda.OutOfMemoryError("small GPU")
+    PIPE.to("cuda")
+except torch.cuda.OutOfMemoryError:
+    log("not enough VRAM for full GPU placement -> CPU offload"); torch.cuda.empty_cache()
+    PIPE.enable_model_cpu_offload(); OFFLOAD = True
+
+
+def gen(prompt, w, h, steps, seed, n):
+    g = torch.Generator("cuda").manual_seed(seed)
+    with torch.inference_mode():
+        return PIPE(prompt=prompt, height=h, width=w, num_inference_steps=steps, guidance_scale=0.0,
+                    generator=g, num_images_per_prompt=n).images
+
+
+T_LOADED = time.time()
+try:
+    gen("warm up", 512, 512, 2, 0, 1)        # kernels ready before the first real request
+except torch.cuda.OutOfMemoryError:
+    if not OFFLOAD:
+        log("OOM during warm-up -> CPU offload"); PIPE.to("cpu"); torch.cuda.empty_cache()
+        PIPE.enable_model_cpu_offload(); OFFLOAD = True; gen("warm up", 512, 512, 2, 0, 1)
+WAKE = {"boot_to_ready_s": round(time.time() - T_START, 1), "warmup_s": round(time.time() - T_LOADED, 1),
+        "gpu": GPU, "vram_gb": round(VRAM_GB), "cpu_offload": OFFLOAD}
+log("ready", WAKE)
+FIRST = True
+
+
+def handler(job):
+    global FIRST
+    inp = job["input"]; t = time.time()
+    base = {"gpu": GPU}
+    if FIRST:
+        base["wake"] = WAKE; FIRST = False
+    if inp.get("warmup"):
+        return {"warm": True, **base}
+    prompt = (inp.get("prompt") or "").strip()
+    if not prompt:
+        return {"error": "prompt is required", **base}
+    if len(prompt) > 2000:
+        return {"error": "prompt too long (max 2000 chars)", **base}
+    w, h = SIZES.get(inp.get("aspect_ratio", ""), (int(inp.get("width", 1024)), int(inp.get("height", 1024))))
+    w, h = max(256, min(2048, w // 16 * 16)), max(256, min(2048, h // 16 * 16))
+    n = max(1, min(int(inp.get("num_images", 1)), MAX_IMAGES))
+    steps = max(4, min(int(inp.get("steps", 9)), 20))
+    seed = int(inp.get("seed", int(time.time()) % 2**31))
+    fmt = inp.get("format", "webp").lower()
+    fmt = fmt if fmt in ("webp", "jpeg", "png") else "webp"
+    torch.cuda.reset_peak_memory_stats()
+    imgs = gen(prompt, w, h, steps, seed, n)
+    gen_s = time.time() - t
+    uploads = inp.get("upload_urls") or []
+    out = []
+    for i, im in enumerate(imgs):
+        buf = io.BytesIO(); im.save(buf, format=fmt.upper(), **({} if fmt == "png" else {"quality": 92}))
+        data = buf.getvalue()
+        if i < len(uploads):   # presigned PUT URLs -> straight into CloudHike storage
+            requests.put(uploads[i], data=data, headers={"Content-Type": f"image/{fmt}"}, timeout=120).raise_for_status()
+            out.append({"uploaded": True})
+        else:
+            out.append({"image_base64": base64.b64encode(data).decode(), "format": fmt})
+    return {"images": out, "width": w, "height": h, "seed": seed, "steps": steps, "num_images": n,
+            "gen_s": round(gen_s, 2), "per_image_s": round(gen_s / n, 2), "total_s": round(time.time() - t, 2),
+            "peak_gb": round(torch.cuda.max_memory_allocated() / 2**30, 1), "cpu_offload": OFFLOAD, **base}
+
+
+runpod.serverless.start({"handler": handler})
