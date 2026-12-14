@@ -54,14 +54,14 @@ def build(quant):
                              registry=ModelRegistry(placement_policy=RetentionPolicy(clean=cuda, lora=cuda)))
 
 
-def generate(prompt, seconds=10, height=704, width=1280, fps=24, seed=42, image=None, out=None):
+def generate(prompt, seconds=10, height=704, width=1280, fps=24, seed=42, image=None, out=None, crf=23):
     nf = int(round(seconds * fps / 8)) * 8 + 1
     imgs = [ImageConditioningInput.at(image, 0, 1.0)] if image else []
     chunk = ChunkConfig(chunk_pixel_frames=241, next_video_carry_frames=25) if nf > 241 else None
     with torch.inference_mode():
         r = PIPE(prompt=prompt, seed=seed, height=height, width=width, frame_rate=fps, images=imgs,
                  num_frames=nf, chunk_config=chunk)
-        encode_video(r.video, fps, r.audio, out, video_chunks_number=None)
+        encode_video(r.video, fps, r.audio, out, video_chunks_number=None, crf=crf)
     torch.cuda.synchronize()
     return nf
 
@@ -101,7 +101,7 @@ def handler(job):
     out = os.path.join(work, "out.mp4")
     torch.cuda.reset_peak_memory_stats()
     nf = generate(prompt, seconds, int(inp.get("height", 704)), int(inp.get("width", 1280)),
-                  float(inp.get("fps", 24)), int(inp.get("seed", 42)), image, out)
+                  float(inp.get("fps", 24)), int(inp.get("seed", 42)), image, out, int(inp.get("crf", 23)))
     res = {"seconds": seconds, "frames": nf, "gen_s": round(time.time() - t, 1),
            "peak_gb": round(torch.cuda.max_memory_allocated() / 2**30, 1), "quant": QUANT}
     if FIRST:
@@ -111,7 +111,11 @@ def handler(job):
             requests.put(inp["upload_url"], data=f, headers={"Content-Type": "video/mp4"}, timeout=300).raise_for_status()
         res["uploaded"] = True
     else:
-        res["video_base64"] = base64.b64encode(open(out, "rb").read()).decode()
+        size = os.path.getsize(out); res["mb"] = round(size / 2**20, 1)
+        if size > 14 * 2**20:   # RunPod caps responses at 20 MB (base64 adds ~33%)
+            res["error"] = f"video is {res['mb']} MB; pass upload_url (presigned PUT) for long videos"
+        else:
+            res["video_base64"] = base64.b64encode(open(out, "rb").read()).decode()
     return res
 
 
