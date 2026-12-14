@@ -33,10 +33,14 @@ except torch.cuda.OutOfMemoryError:
 
 
 def gen(prompt, w, h, steps, seed, n):
-    g = torch.Generator("cuda").manual_seed(seed)
+    # One image at a time (seed, seed+1, ...): constant memory, fits 24 GB GPUs at any batch size.
+    out = []
     with torch.inference_mode():
-        return PIPE(prompt=prompt, height=h, width=w, num_inference_steps=steps, guidance_scale=0.0,
-                    generator=g, num_images_per_prompt=n).images
+        for i in range(n):
+            g = torch.Generator("cuda").manual_seed(seed + i)
+            out += PIPE(prompt=prompt, height=h, width=w, num_inference_steps=steps, guidance_scale=0.0,
+                        generator=g).images
+    return out
 
 
 T_LOADED = time.time()
@@ -73,7 +77,11 @@ def handler(job):
     fmt = inp.get("format", "webp").lower()
     fmt = fmt if fmt in ("webp", "jpeg", "png") else "webp"
     torch.cuda.reset_peak_memory_stats()
-    imgs = gen(prompt, w, h, steps, seed, n)
+    try:
+        imgs = gen(prompt, w, h, steps, seed, n)
+    except torch.cuda.OutOfMemoryError:
+        torch.cuda.empty_cache()
+        return {"error": f"out of GPU memory at {w}x{h}; try a smaller size", **base}
     gen_s = time.time() - t
     uploads = inp.get("upload_urls") or []
     out = []
