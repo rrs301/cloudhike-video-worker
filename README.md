@@ -12,6 +12,9 @@ which must be passed on to users).
 ```
 
 Videos longer than 10 s are made in 10 s windows that carry the last second over, so motion and audio stay continuous.
+Pre-warm: send `{"input": {"warmup": true}}` when the user opens the generator page. The worker wakes and loads
+the model while they type, and returns `{"warm": true}` in ~1 s once loaded.
+
 Without `upload_url`, the video comes back as `video_base64`.
 
 ## Endpoint settings

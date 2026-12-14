@@ -89,6 +89,11 @@ FIRST = True
 def handler(job):
     global FIRST
     inp = job["input"]; t = time.time()
+    if inp.get("warmup"):   # app pings this when the generator page opens: wakes the GPU, returns in ~1 s
+        res = {"warm": True, "quant": QUANT}
+        if FIRST:
+            res["wake"] = WAKE; FIRST = False
+        return res
     prompt = inp.get("prompt")
     if not prompt:
         return {"error": "prompt is required"}
