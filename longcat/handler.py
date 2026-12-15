@@ -21,9 +21,14 @@ if AV is None:   # no cache (e.g. local test): download only what we use
                            allow_patterns=["base_model/*", "loraA/*", "loraB/*", "whisper-large-v3/*", "vocal_separator/*",
                                            "scheduler/*", "config.json", "model_index.json"])
 os.makedirs(f"{CODE}/weights", exist_ok=True)
-for name, src in (("LongCat-Video-Avatar-1.6", AV), ("LongCat-Video", "/app/weights/LongCat-Video")):
-    dst = f"{CODE}/weights/{name}"
-    if not os.path.islink(dst): os.symlink(src, dst)
+# The demo reads "<avatar dir>/../LongCat-Video", so the avatar dir must be a real folder next to it
+# (a symlink to the cache snapshot would make ".." point into the cache). Link its contents instead.
+if not os.path.islink(f"{CODE}/weights/LongCat-Video"):
+    os.symlink("/app/weights/LongCat-Video", f"{CODE}/weights/LongCat-Video")
+avd = f"{CODE}/weights/LongCat-Video-Avatar-1.6"
+os.makedirs(avd, exist_ok=True)
+for item in os.listdir(AV):
+    if not os.path.lexists(f"{avd}/{item}"): os.symlink(f"{AV}/{item}", f"{avd}/{item}")
 log("weights", AV)
 
 import run_demo_avatar_single_audio_to_video as demo
