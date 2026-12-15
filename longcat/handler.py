@@ -72,9 +72,13 @@ json.dump({"prompt": "x", "cond_image": "stub.png", "cond_audio": {"person1": "s
 G = dict(demo.__dict__)
 G["args"] = make_args(["--input_json", STUB, "--num_segments", "1", "--output_dir", "/tmp/out_stub"])
 t = time.time()
-exec(compile(SETUP, "setup", "exec"), G)
+LOAD_ERROR = None
+try:
+    exec(compile(SETUP, "setup", "exec"), G)
+except Exception:   # don't crash-loop (each restart bills a model load); report the error on every job instead
+    LOAD_ERROR = traceback.format_exc()[-2000:]; log("LOAD FAILED", LOAD_ERROR)
 WAKE = {"boot_to_ready_s": round(time.time() - T0, 1), "model_load_s": round(time.time() - t, 1),
-        "config": {"mix": MIX, "compile": COMPILE, "int8": INT8, "res": RES}, "gpu": torch.cuda.get_device_name(0)}
+        "config": {"mix": MIX, "compile": COMPILE, "int8": INT8, "res": RES}, "gpu": torch.cuda.get_device_name(0), "load_error": bool(LOAD_ERROR)}
 log("ready", WAKE)
 FIRST = True
 
@@ -104,6 +108,8 @@ def handler(job):
     base = {"gpu": WAKE["gpu"], "config": WAKE["config"]}
     if FIRST:
         base["wake"] = WAKE; FIRST = False
+    if LOAD_ERROR:
+        return {"error": "model failed to load: " + LOAD_ERROR, **base}
     if inp.get("warmup"):
         return {"warm": True, **base}
     if not inp.get("image_url") or not (inp.get("audio_url") or inp.get("speech_url")):
