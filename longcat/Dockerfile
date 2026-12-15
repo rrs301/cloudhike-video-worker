@@ -8,7 +8,7 @@ RUN pip install --no-cache-dir "huggingface_hub[cli]" hf_transfer runpod request
  && pip freeze | grep -iE '^(torch|torchvision|torchaudio|triton)==' > /tmp/cons.txt \
  && pip install --no-cache-dir -c /tmp/cons.txt numpy==1.26.4 transformers==4.41.0 diffusers==0.35.1 loguru einops ftfy \
     psutil av opencv-python-headless==4.9.0.80 imageio imageio-ffmpeg scikit-learn scikit-image scipy soundfile soxr \
-    librosa sympy audio-separator==0.30.2 pyloudnorm onnxruntime-gpu==1.20.2 onnx setuptools ninja packaging
+    librosa sympy sageattention==1.0.6 audio-separator==0.30.2 pyloudnorm onnxruntime-gpu==1.20.2 onnx setuptools ninja packaging
 ARG LC_COMMIT=58eb336edc5c8c63389838727e40b8c18434e54e
 RUN git clone https://github.com/meituan-longcat/LongCat-Video.git /app/code && cd /app/code && git checkout ${LC_COMMIT}
 COPY longcat/shim /root/shim

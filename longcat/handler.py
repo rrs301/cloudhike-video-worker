@@ -35,7 +35,7 @@ import run_demo_avatar_single_audio_to_video as demo
 
 # ---- config (load-time) ----
 MIX = os.environ.get("CH_MIX", "0") == "1"          # 1 = official LoRA mix (DMD first steps, OPSD rest); 0 = merged OPSD LoRA (+KV cache, faster)
-COMPILE = os.environ.get("CH_COMPILE", "0") == "1"  # torch.compile DiT+VAE (faster per step, ~2 min compile on a fresh worker)
+COMPILE = os.environ.get("CH_COMPILE", "1") == "1"  # torch.compile DiT+VAE (faster per step, ~2 min compile on a fresh worker)
 INT8 = os.environ.get("CH_INT8", "0") == "1"
 RES = os.environ.get("CH_RES", "480p")
 BASE = ["--context_parallel_size", "1", "--checkpoint_dir=./weights/LongCat-Video-Avatar-1.6", "--stage_1=ai2v",
@@ -78,7 +78,7 @@ try:
 except Exception:   # don't crash-loop (each restart bills a model load); report the error on every job instead
     LOAD_ERROR = traceback.format_exc()[-2000:]; log("LOAD FAILED", LOAD_ERROR)
 WAKE = {"boot_to_ready_s": round(time.time() - T0, 1), "model_load_s": round(time.time() - t, 1),
-        "config": {"mix": MIX, "compile": COMPILE, "int8": INT8, "res": RES}, "gpu": torch.cuda.get_device_name(0), "load_error": bool(LOAD_ERROR)}
+        "config": {"mix": MIX, "compile": COMPILE, "int8": INT8, "res": RES, "sage": os.environ.get("CH_SAGE", "1")}, "gpu": torch.cuda.get_device_name(0), "load_error": bool(LOAD_ERROR)}
 log("ready", WAKE)
 FIRST = True
 
