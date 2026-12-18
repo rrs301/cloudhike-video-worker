@@ -35,7 +35,7 @@ import run_demo_avatar_single_audio_to_video as demo
 
 # ---- config (load-time) ----
 MIX = os.environ.get("CH_MIX", "0") == "1"          # 1 = official LoRA mix (DMD first steps, OPSD rest); 0 = merged OPSD LoRA (+KV cache, faster)
-COMPILE = os.environ.get("CH_COMPILE", "1") == "1"  # torch.compile DiT+VAE (faster per step, ~2 min compile on a fresh worker)
+COMPILE = os.environ.get("CH_COMPILE", "0") == "1"  # torch.compile DiT+VAE (faster per step, ~2 min compile on a fresh worker)
 INT8 = os.environ.get("CH_INT8", "0") == "1"
 RES = os.environ.get("CH_RES", "480p")
 BASE = ["--context_parallel_size", "1", "--checkpoint_dir=./weights/LongCat-Video-Avatar-1.6", "--stage_1=ai2v",
@@ -112,13 +112,19 @@ def handler(job):
         return {"error": "model failed to load: " + LOAD_ERROR, **base}
     if inp.get("warmup"):
         return {"warm": True, **base}
-    if not inp.get("image_url") or not (inp.get("audio_url") or inp.get("speech_url")):
-        return {"error": "image_url and audio_url are required", **base}
+    if not inp.get("image_url") or not (inp.get("audio_url") or inp.get("speech_url") or inp.get("audio_base64")):
+        return {"error": "image_url and audio_url (or audio_base64) are required", **base}
     work = tempfile.mkdtemp(dir="/tmp")
     try:
         img, aud = f"{work}/in.png", f"{work}/in_audio"
-        for url, dst in ((inp["image_url"], img), (inp.get("audio_url") or inp.get("speech_url"), aud)):
-            r = requests.get(url, timeout=120); r.raise_for_status(); open(dst, "wb").write(r.content)
+        r = requests.get(inp["image_url"], timeout=120); r.raise_for_status(); open(img, "wb").write(r.content)
+        if inp.get("audio_base64"):   # small clips can be sent inline (RunPod request limit ~10 MB)
+            open(aud, "wb").write(base64.b64decode(inp["audio_base64"].split(",")[-1]))
+        else:
+            r = requests.get(inp.get("audio_url") or inp.get("speech_url"), timeout=120); r.raise_for_status(); open(aud, "wb").write(r.content)
+        if inp.get("max_seconds"):   # e.g. only the first 10 s of a longer voiceover
+            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", aud, "-t", str(float(inp["max_seconds"])), f"{aud}.wav"], check=True)
+            os.replace(f"{aud}.wav", aud)
         subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", aud, "-ac", "1", "-ar", "16000", f"{work}/in.wav"], check=True)
         aud = f"{work}/in.wav"
         dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", aud],
